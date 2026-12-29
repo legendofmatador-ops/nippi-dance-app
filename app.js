@@ -1,5 +1,6 @@
 import {BeatClock} from './clock.js'
 import {draw,showFace} from './dancer.js'
+import {createVisualizer} from './visualizer.js'
 const $=s=>document.querySelector(s)
 const error=$('#error'),warning=$('#warning'),gain=$('#gain')
 const styles=[...$('#styles').children]
@@ -9,12 +10,7 @@ styles.forEach((button,i)=>button.onclick=()=>{
   styles.forEach(b=>b.setAttribute('aria-pressed',b===button))
 })
 gain.oninput=()=>$('output').value=gain.value+'%'
-for(let i=0;i<53;i++){
-  const bar=document.createElement('i')
-  bar.style.height=8+Math.random()*38+'%'
-  bar.style.animationDelay=-Math.random()*2+'s'
-  $('#bars').append(bar)
-}
+const updateViz=createVisualizer($('main'))
 
 // The original photo stays in memory only. Commit only the visible crop.
 const crop=$('#crop'),thumb=$('#thumb'),dialog=$('dialog'),zoom=$('#zoom')
@@ -125,7 +121,7 @@ function stop(message=''){
 }
 const fallback='マイクを使えません。Safariのマイク許可を確認するか、デモモードをお試しください。'
 function start(demo){
-  const run=session={demo,clock:new BeatClock(),last:-10,avg:0,prev:0,peak:0,level:0,signal:0,quiet:0}
+  const run=session={demo,clock:new BeatClock(),last:-10,avg:0,prev:0,peak:0,level:0,signal:0,quiet:0,kick:0,bassAvg:0,snare:0,midAvg:0,midLevel:0}
   run.clock.phase=beat
   error.textContent=''
   document.body.className='running'+(demo?' demo':'')
@@ -164,6 +160,12 @@ function start(demo){
         run.source.connect(filter).connect(analyser).connect(silent)
         return {analyser,data:new Float32Array(analyser.fftSize)}
       })
+      const fft=ctx.createAnalyser()
+      fft.fftSize=256
+      fft.smoothingTimeConstant=.72
+      run.source.connect(fft).connect(silent)
+      run.fft=fft
+      run.bins=new Uint8Array(fft.frequencyBinCount)
       run.cursor=Math.floor(ctx.currentTime*100)
       run.stream.getAudioTracks()[0].onended=()=>{if(session===run)stop(fallback)}
       $('#status').textContent='マイク ON'
@@ -216,6 +218,16 @@ function listen(r){
     const sensitivity=Number(gain.value)/100
     const rms=Math.sqrt(low+mid)
     r.signal=Math.max(rms,r.signal*.94)
+    const bass=Math.sqrt(low)*sensitivity
+    const bassFlux=Math.max(0,bass-r.bassAvg*1.16-.00022)
+    r.bassAvg+=.038*(bass-r.bassAvg)
+    r.kick=Math.min(1,Math.max(r.kick,bassFlux*28+Math.min(.38,bass*7.2)))
+    const midE=Math.sqrt(mid)*sensitivity
+    const snareFlux=Math.max(0,midE-r.midAvg*1.22-.00018)
+    r.midAvg+=.045*(midE-r.midAvg)
+    r.snare=Math.min(1,Math.max(r.snare,snareFlux*30))
+    const midAmp=Math.min(1,midE*11)
+    r.midLevel+=(midAmp-r.midLevel)*(midAmp>r.midLevel?.16:.04)
     const energy=Math.sqrt(low+.12*mid)*sensitivity
     const t=r.cursor*.01
     if(t-r.last>.27&&energy>r.avg*1.26+.00045&&energy-r.prev>.00009){
@@ -243,16 +255,36 @@ function monitor(r,dt){
   if($('#tempo').textContent!==bpm)$('#tempo').textContent=bpm
   $('#retry').hidden=!paused&&r.quiet<2
 }
-let previous=0,accent=1
+let previous=0,accent=1,shownMix=-1
 function frame(ms){
   const dt=Math.min(.06,(ms-previous)/1000)
   previous=ms
   const r=session
-  if(r?.bands){listen(r);monitor(r,dt)}
+  let kick=0,snare=0,midHi=.35
+  if(r?.bands){
+    listen(r)
+    monitor(r,dt)
+    r.fft.getByteFrequencyData(r.bins)
+    r.kick*=Math.exp(-dt*13.5)
+    r.snare*=Math.exp(-dt*18)
+    kick=r.kick
+    snare=r.snare
+    midHi=r.midLevel
+  }else{
+    kick=Math.pow(.5+.5*Math.cos(2*Math.PI*beat),7)
+    snare=Math.pow(.5-.5*Math.cos(2*Math.PI*(beat*.5)),12)
+    midHi=.24+.48*(.5+.5*Math.cos(2*Math.PI*(beat-.5)))
+  }
   beat=r?r.clock.update(dt):beat+dt*2
   const strength=r?.bands?r.peak*Math.exp(-3*(r.context.currentTime-r.last)):1
   accent+=(strength-accent)*(1-Math.exp(-dt*12))
-  draw(style,beat,r?.bands?r.level:.8,accent,dt)
+  const activeStyle=draw(style,beat,r?.bands?r.level:-1,accent,dt,kick,snare)
+  const mixHighlight=style===3?activeStyle:-1
+  if(mixHighlight!==shownMix){
+    shownMix=mixHighlight
+    for(let i=0;i<3;i++)styles[i]?.setAttribute('data-mix',i===mixHighlight)
+  }
+  updateViz(beat,r?.bands?r.bins:null,kick,midHi,Number(gain.value)/100,dt)
   $('#ring').style.opacity=.8+.18*Math.cos(2*Math.PI*beat)
   requestAnimationFrame(frame)
 }

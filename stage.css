@@ -91,7 +91,11 @@
   .running:not(.solo) main{transform:translateY(-11%) scale(.88)}
 }
 @media (orientation:landscape){
+  .speaker.left{left:2%}
+  .speaker.right{right:2%}
   .running:not(.solo) main{transform:translate(-21%,2%) scale(.84)}
+  .running:not(.solo) .speaker.left{left:15%}
+  .running:not(.solo) .speaker.right{right:15%}
   .running section{
     left:auto;
     right:0;

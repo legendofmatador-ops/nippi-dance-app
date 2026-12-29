@@ -61,7 +61,8 @@
 @media (orientation:portrait){
   .running.demo:not(.solo) main{transform:translateY(-10.5%) scale(.98)}
   .running:not(.demo):not(.solo) main{transform:translateY(-14.5%) scale(.93)}
-  .running:not(.solo) #bars{left:-4%;right:-4%}
+  .running:not(.solo) .speaker.left{left:-4.5%}
+  .running:not(.solo) .speaker.right{right:-4.5%}
   .running #hint{top:calc(21% + env(safe-area-inset-top))}
 }
 @media (max-height:780px) and (orientation:portrait){
@@ -69,7 +70,8 @@
   .running:not(.demo):not(.solo) main{transform:translateY(-15.5%) scale(.83)}
   .strength{margin:7px 0}
   .running .strength{margin:0 0 6px}
-  .running:not(.solo) #bars{left:-10%;right:-10%}
+  .running:not(.solo) .speaker.left{left:-8.5%}
+  .running:not(.solo) .speaker.right{right:-8.5%}
   .running #hint{top:calc(18% + env(safe-area-inset-top))}
 }
 @media(max-height:700px){
