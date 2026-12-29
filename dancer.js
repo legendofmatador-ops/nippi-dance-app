@@ -1,9 +1,13 @@
 import {wardrobe} from './wardrobe.js'
 import * as T from './vendor/three.js'
+import {moves} from './moves.js'
+import {makeAura} from './aura.js?v=2'
+
 const canvas=document.querySelector('#stage')
+const stageEl=canvas.parentElement
 const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true})
 renderer.setPixelRatio(Math.min(devicePixelRatio,2))
-const scene=new T.Scene(), camera=new T.OrthographicCamera()
+const scene=new T.Scene(),camera=new T.OrthographicCamera()
 camera.position.set(0,2.1,10)
 let dirty=true
 new ResizeObserver(()=>{dirty=true}).observe(canvas)
@@ -16,61 +20,124 @@ function resize(){
   renderer.setSize(w,h,false)
   dirty=false
 }
-scene.add(new T.HemisphereLight(0xffffff,0xb697ff,1.65))
+
+// Studio lighting for 3D wardrobe accessories (crowns, shades, hats).
+scene.add(new T.HemisphereLight(0xf6f8ff,0x1b1730,1.5))
 function light(color,power,x,y,z){
   const lamp=new T.DirectionalLight(color,power)
   lamp.position.set(x,y,z)
   scene.add(lamp)
+  return lamp
 }
-light(0xfffaff,2.1,-3,6,4)
-light(0xb99aff,4,4,2,-3)
-light(0x89cfff,3,-4,1,-3)
-const white=new T.MeshStandardMaterial({roughness:.59})
+light(0xffffff,2.1,-2.8,6.2,4.6)
+light(0xd58cff,2.4,4.2,2.4,-3.2)
+light(0x6beeff,2.5,-4.2,1.8,-3.4)
+
+// Velvety soft-matte clay shader for the dancer: Half-Lambert wrap shading
+// with zero harsh shadow creases or glossy plastic highlights so joints vanish.
+const bodyUniforms={
+  baseColor:{value:new T.Color(0xffffff)},
+  auraTint:{value:new T.Color(0x38ff56)}
+}
+const matte=new T.ShaderMaterial({
+  uniforms:bodyUniforms,
+  vertexShader:`
+  varying vec3 vN;
+  void main(){
+    vN=normalize(normalMatrix*normal);
+    gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+  }`,
+  fragmentShader:`
+  varying vec3 vN;
+  uniform vec3 baseColor;
+  uniform vec3 auraTint;
+  void main(){
+    vec3 n=normalize(vN);
+    vec3 key=normalize(vec3(-.34,.68,.65));
+    float wrap=dot(n,key)*.5+.5;
+    float shade=.73+.27*smoothstep(.04,.96,wrap);
+    // Gentle matte grazing falloff keeps crossed arms/legs readable in 3D
+    float contour=.84+.16*smoothstep(0.,.68,max(0.,n.z));
+    // Subtle soft velvet studio bloom (matte, non-glossy)
+    float vd=max(0.,dot(n,normalize(key+vec3(0.,0.,1.))));
+    float velvet=vd*vd*vd*vd*.045;
+    vec3 bounce=auraTint*(max(0.,-n.y)*.085);
+    gl_FragColor=vec4(baseColor*(shade*contour)+velvet+bounce,1.);
+    #include <colorspace_fragment>
+  }`
+})
+
 function add(parent,obj,x=0,y=0,z=0){
   parent.add(obj)
   obj.position.set(x,y,z)
   return obj
 }
-function ball(parent,x,y,z,a,b=a,c=a,mat=white){
-  const mesh=add(parent,new T.Mesh(new T.SphereGeometry(1,20,14),mat),x,y,z)
-  mesh.scale.set(a,b,c)
-  return mesh
-}
-// Round, overlapping ends keep the silhouette closed at every joint.
-function segment(parent,r,length){
-  const m=add(parent,new T.Mesh(new T.CylinderGeometry(r,r,length,20),white))
-  m.position.y=-length/2
-  ball(parent,0,-length,0,r)
-  return m
-}
+
 const body=add(scene,new T.Group())
 const chest=add(body,new T.Group(),0,.29)
-// A continuous profile from the pelvis to the neck. The lower rings
-// follow the hips while the upper rings move with the shoulders.
-const profile=[[0,-.51],[.21,-.48],[.35,-.4],[.414,-.28],[.42,-.14],
-  [.402,.15],[.412,.32],[.463,.46],[.502,.55],[.5,.61],[.459,.676],
-  [.358,.744],[.221,.793],[.162,.832],[.152,.93],[0,.97]]
-const torso=new T.LatheGeometry(profile.map(([x,y])=>new T.Vector2(x,y)),28)
-torso.rotateY(Math.PI)
-torso.scale(1,1,.712)
-add(body,new T.Mesh(torso,white),0,.29)
-const positions=torso.attributes.position,rest=positions.array.slice()
+
+// Closed-ring seamless torso geometry (no longitudinal UV seam) tapering
+// smoothly through the pelvis and neck.
+const profile=[
+  [0,-.48],[.19,-.46],[.33,-.39],[.405,-.27],[.422,-.13],
+  [.405,.15],[.416,.32],[.464,.46],[.502,.55],[.498,.61],[.454,.678],
+  [.352,.746],[.224,.798],[.174,.848],[.168,.95],[0,.99]
+]
+function buildTorso(rings,sides){
+  const pos=[],idx=[]
+  const rows=rings.length
+  pos.push(0,rings[0][1],0) // bottom pole: 0
+  for(let j=1;j<rows-1;j++){
+    const [r,y]=rings[j]
+    for(let i=0;i<sides;i++){
+      const a=2*Math.PI*i/sides
+      pos.push(r*Math.cos(a),y,r*Math.sin(a)*.725)
+    }
+  }
+  const topPole=1+(rows-2)*sides
+  pos.push(0,rings[rows-1][1],0)
+  for(let i=0;i<sides;i++){
+    const ni=(i+1)%sides
+    idx.push(0,1+i,1+ni)
+  }
+  for(let j=0;j<rows-3;j++){
+    const r0=1+j*sides,r1=r0+sides
+    for(let i=0;i<sides;i++){
+      const ni=(i+1)%sides
+      idx.push(r0+i,r1+i,r1+ni,r0+i,r1+ni,r0+ni)
+    }
+  }
+  const last=1+(rows-3)*sides
+  for(let i=0;i<sides;i++){
+    const ni=(i+1)%sides
+    idx.push(last+i,topPole,last+ni)
+  }
+  const g=new T.BufferGeometry()
+  g.setAttribute('position',new T.Float32BufferAttribute(pos,3))
+  g.setIndex(idx)
+  g.computeVertexNormals()
+  return g
+}
+const torso=buildTorso(profile,30)
+add(body,new T.Mesh(torso,matte),0,.29)
+const torsoPos=torso.attributes.position,torsoRest=torsoPos.array.slice()
 const v=new T.Vector3()
 function bendTorso(){
-  for(let i=0;i<positions.count;i++){
-    v.fromArray(rest,3*i)
+  for(let i=0;i<torsoPos.count;i++){
+    v.fromArray(torsoRest,3*i)
     const weight=T.MathUtils.smoothstep(v.y,-.31,.51)
     v.applyQuaternion(chest.quaternion)
     for(let k=0;k<3;k++){
       const j=i*3+k
-      positions.array[j]=rest[j]+weight*(v.getComponent(k)-rest[j])
+      torsoPos.array[j]=torsoRest[j]+weight*(v.getComponent(k)-torsoRest[j])
     }
   }
-  positions.needsUpdate=true
+  torsoPos.needsUpdate=true
   torso.computeVertexNormals()
 }
+
 const head=add(chest,new T.Group(),0,1.29)
-ball(head,0,0,0,.45)
+add(head,new T.Mesh(new T.SphereGeometry(.45,32,24),matte))
 const dress=wardrobe(head)
 
 // Project the crop onto the front hemisphere, feathering the photo edge.
@@ -109,26 +176,162 @@ export function showFace(on){
   texture.needsUpdate=true
 }
 showFace(false)
-const limbs=[-1,1].map(s=>{
-  const arm=add(chest,new T.Group(),s*.444,.534)
-  ball(arm,0,0,0,.176)
-  segment(arm,.17,.61)
-  const elbow=add(arm,new T.Group(),0,-.61)
-  segment(elbow,.17,.649)
-  const leg=()=>add(scene,new T.Mesh(new T.CylinderGeometry(.196,.196,1,20),white))
-  const thigh=leg(),shin=leg()
-  const knee=ball(scene,0,0,0,.196)
-  const shoe=ball(scene,0,0,0,.196)
-  return {s,arm,elbow,thigh,shin,knee,shoe}
-})
-const {sin,cos,PI,max,sqrt}=Math
-const up=new T.Vector3(0,1,0)
-function connect(mesh,a,b){
-  mesh.position.lerpVectors(a,b,.5)
-  const axis=a.clone().sub(b)
-  mesh.scale.y=axis.length()
-  mesh.quaternion.setFromUnitVectors(up,axis.normalize())
+
+// Continuous jointless curved-capsule limb builder: closed hemispherical dome
+// at BOTH the root (shoulder/hip) and tip (hand/foot) around a smooth Bezier
+// elbow/knee arc, with root normals fused to the torso so joints disappear.
+const CAP=4,SPINE=15,RING_SIDES=20,TOTAL_RINGS=CAP+SPINE+CAP
+function createSeamlessLimb(rRoot,rMid,rTip){
+  const vertCount=TOTAL_RINGS*RING_SIDES+2
+  const rootPole=0,firstRing=1,tipPole=vertCount-1
+  const pos=new Float32Array(vertCount*3)
+  const idx=[]
+  for(let i=0;i<RING_SIDES;i++){
+    const ni=(i+1)%RING_SIDES
+    idx.push(rootPole,firstRing+ni,firstRing+i)
+  }
+  for(let j=0;j<TOTAL_RINGS-1;j++){
+    const r0=firstRing+j*RING_SIDES,r1=r0+RING_SIDES
+    for(let i=0;i<RING_SIDES;i++){
+      const ni=(i+1)%RING_SIDES
+      idx.push(r0+i,r0+ni,r1+ni,r0+i,r1+ni,r1+i)
+    }
+  }
+  const last=firstRing+(TOTAL_RINGS-1)*RING_SIDES
+  for(let i=0;i<RING_SIDES;i++){
+    const ni=(i+1)%RING_SIDES
+    idx.push(last+i,last+ni,tipPole)
+  }
+  const geom=new T.BufferGeometry()
+  geom.setAttribute('position',new T.BufferAttribute(pos,3))
+  geom.setIndex(idx)
+  const mesh=new T.Mesh(geom,matte)
+  mesh.frustumCulled=false
+  scene.add(mesh)
+
+  const centers=Array.from({length:TOTAL_RINGS},()=>new T.Vector3())
+  const tangents=Array.from({length:TOTAL_RINGS},()=>new T.Vector3())
+  const radii=new Float32Array(TOTAL_RINGS)
+  const pA=new T.Vector3(),pC=new T.Vector3()
+  const d1=new T.Vector3(),d2=new T.Vector3()
+  const N=new T.Vector3(),B=new T.Vector3(),tmp=new T.Vector3(),blendN=new T.Vector3()
+
+  function update(p0,p1,p2,anchor){
+    d1.subVectors(p1,p0).normalize()
+    d2.subVectors(p2,p1).normalize()
+    const bend=1-Math.max(-1,Math.min(1,d1.dot(d2)))
+    pA.lerpVectors(p0,p1,.60)
+    pC.lerpVectors(p1,p2,.40)
+
+    // Root hemispherical dome cap behind p0 (closes shoulder/hip at any angle)
+    for(let c=0;c<CAP;c++){
+      const theta=(Math.PI*.5)*(CAP-c)/(CAP+1)
+      centers[c].copy(p0).addScaledVector(d1,-rRoot*Math.sin(theta))
+      tangents[c].copy(d1)
+      radii[c]=rRoot*Math.cos(theta)
+    }
+
+    // Smooth spine: root -> Bezier joint arc -> lower limb
+    for(let k=0;k<SPINE;k++){
+      const idxR=CAP+k,c=centers[idxR]
+      let bulge=0
+      if(k<=3){
+        c.lerpVectors(p0,pA,k/3)
+      }else if(k<=11){
+        const u=(k-3)/8,iu=1-u
+        c.set(
+          iu*iu*pA.x+2*iu*u*p1.x+u*u*pC.x,
+          iu*iu*pA.y+2*iu*u*p1.y+u*u*pC.y,
+          iu*iu*pA.z+2*iu*u*p1.z+u*u*pC.z
+        )
+        bulge=.045*bend*Math.sin(Math.PI*u)
+      }else{
+        c.lerpVectors(pC,p2,(k-11)/3)
+      }
+      const f=k/(SPINE-1)
+      const baseR=f<.22?T.MathUtils.lerp(rRoot,rMid,f/.22):T.MathUtils.lerp(rMid,rTip,(f-.22)/.78)
+      radii[idxR]=baseR*(1+bulge)
+    }
+
+    for(let k=0;k<SPINE;k++){
+      const idxR=CAP+k
+      if(k===0)tangents[idxR].copy(d1)
+      else if(k===SPINE-1)tangents[idxR].copy(d2)
+      else tangents[idxR].subVectors(centers[idxR+1],centers[idxR-1]).normalize()
+    }
+
+    // Tip hemispherical dome cap beyond p2 (fingerless/toeless rounded end)
+    for(let c=0;c<CAP;c++){
+      const idxR=CAP+SPINE+c
+      const theta=(Math.PI*.5)*(c+1)/(CAP+1)
+      centers[idxR].copy(p2).addScaledVector(d2,rTip*Math.sin(theta))
+      tangents[idxR].copy(d2)
+      radii[idxR]=rTip*Math.cos(theta)
+    }
+
+    // Parallel-transport frame along the entire closed capsule-tube
+    const t0=tangents[0]
+    tmp.set(0,0,1)
+    if(Math.abs(t0.dot(tmp))>.92)tmp.set(1,0,0)
+    N.copy(tmp).addScaledVector(t0,-tmp.dot(t0)).normalize()
+    B.crossVectors(t0,N).normalize()
+
+    pos[0]=p0.x-d1.x*rRoot
+    pos[1]=p0.y-d1.y*rRoot
+    pos[2]=p0.z-d1.z*rRoot
+
+    for(let j=0;j<TOTAL_RINGS;j++){
+      const tj=tangents[j]
+      if(j>0){
+        N.addScaledVector(tj,-N.dot(tj))
+        if(N.lengthSq()<1e-6)N.crossVectors(B,tj)
+        N.normalize()
+        B.crossVectors(tj,N).normalize()
+      }
+      const cj=centers[j],rj=radii[j],base=(firstRing+j*RING_SIDES)*3
+      for(let i=0;i<RING_SIDES;i++){
+        const a=2*Math.PI*i/RING_SIDES,ca=Math.cos(a)*rj,sa=Math.sin(a)*rj
+        const o=base+i*3
+        pos[o]=cj.x+ca*N.x+sa*B.x
+        pos[o+1]=cj.y+ca*N.y+sa*B.y
+        pos[o+2]=cj.z+ca*N.z+sa*B.z
+      }
+    }
+    const po=tipPole*3
+    pos[po]=p2.x+d2.x*rTip
+    pos[po+1]=p2.y+d2.y*rTip
+    pos[po+2]=p2.z+d2.z*rTip
+
+    geom.attributes.position.needsUpdate=true
+    geom.computeVertexNormals()
+
+    // Fuse root cap + upper sleeve normals smoothly into the torso normal
+    const norms=geom.attributes.normal.array
+    blendN.set(pos[0]-anchor.x,(pos[1]-anchor.y)*.38,(pos[2]-anchor.z)*1.35).normalize()
+    norms[0]=blendN.x;norms[1]=blendN.y;norms[2]=blendN.z
+    const fuseCount=CAP+4
+    for(let j=0;j<fuseCount;j++){
+      const w=1-T.MathUtils.smoothstep(j,CAP-1,fuseCount)
+      const base=(firstRing+j*RING_SIDES)*3
+      for(let i=0;i<RING_SIDES;i++){
+        const o=base+i*3
+        blendN.set(pos[o]-anchor.x,(pos[o+1]-anchor.y)*.38,(pos[o+2]-anchor.z)*1.35).normalize()
+        tmp.set(norms[o],norms[o+1],norms[o+2]).lerp(blendN,w*.88).normalize()
+        norms[o]=tmp.x;norms[o+1]=tmp.y;norms[o+2]=tmp.z
+      }
+    }
+    geom.attributes.normal.needsUpdate=true
+  }
+  return update
 }
+
+const limbs=[-1,1].map(s=>({
+  s,
+  arm:createSeamlessLimb(.184,.17,.166),
+  leg:createSeamlessLimb(.216,.196,.194),
+  p0:new T.Vector3(),p1:new T.Vector3(),p2:new T.Vector3(),anchor:new T.Vector3()
+}))
+
 const aura=['#38ff56','#ffe82e','#ff2835']
 let epoch,slot=-1
 function effects(now){
@@ -136,23 +339,21 @@ function effects(now){
   const seconds=(now-epoch)/1000
   const next=Math.floor(seconds/5)
   // Traverse one rainbow in 15 seconds, independent of the beat clock.
-  white.color.setHSL((.52+seconds/15)%1,.92,.59,T.SRGBColorSpace)
+  bodyUniforms.baseColor.value.setHSL((.52+seconds/15)%1,.86,.63,T.SRGBColorSpace)
   if(next===slot)return
   dress(next)
   slot=next
+  const tint=aura[slot%3]
+  bodyUniforms.auraTint.value.set(tint)
+  stageEl?.style.setProperty('--aura',tint)
 }
-import {moves} from './moves.js'
-import {makeAura} from './aura.js'
+
 const render=makeAura(renderer,scene,camera)
 const channels=new Float32Array(29)
 const weights=[1,0,0],from=[1,0,0]
 let current=0,elapsed=1
-const direction=new T.Vector3(),down=new T.Vector3(0,-1,0),inverse=new T.Quaternion()
-function orient(part,offset){
-  part.parent.getWorldQuaternion(inverse).invert()
-  direction.fromArray(channels,offset).applyQuaternion(inverse)
-  if(direction.lengthSq()>.001)part.quaternion.setFromUnitVectors(down,direction.normalize())
-}
+const dirA=new T.Vector3(),dirB=new T.Vector3(),inverse=new T.Quaternion(),proj=new T.Vector3()
+
 export function draw(style,time,level,accent,dt){
   if(dirty)resize()
   effects(performance.now())
@@ -178,20 +379,39 @@ export function draw(style,time,level,accent,dt){
   body.position.set(x,y+bounce,0)
   body.rotation.z=roll*.19
   chest.rotation.set(pitch*power,yaw,roll*.78*power)
+  body.updateMatrixWorld(true)
   bendTorso()
   head.quaternion.copy(chest.getWorldQuaternion(inverse)).invert()
   head.rotateZ(roll*.38)
   head.rotateY(yaw*.28)
-  limbs.forEach(({s,arm,elbow,thigh,shin,knee,shoe},i)=>{
+
+  limbs.forEach(({s,arm,leg,p0,p1,p2,anchor},i)=>{
     const j=5+12*i
-    orient(arm,j)
-    orient(elbow,j+3)
-    const hip=body.localToWorld(direction.set(s*.198,.048,0))
-    knee.position.fromArray(channels,j+6)
-    knee.position.y+=bounce*.6
-    shoe.position.fromArray(channels,j+9)
-    connect(thigh,hip,knee.position)
-    connect(shin,knee.position,shoe.position)
+    // Arm: closed shoulder dome -> curved elbow -> rounded fingerless hand
+    chest.localToWorld(p0.set(s*.426,.534,0))
+    chest.localToWorld(anchor.set(0,.49,0))
+    dirA.fromArray(channels,j)
+    if(dirA.lengthSq()<1e-5)dirA.set(0,-1,0);else dirA.normalize()
+    dirB.fromArray(channels,j+3)
+    if(dirB.lengthSq()<1e-5)dirB.copy(dirA);else dirB.normalize()
+    p1.copy(p0).addScaledVector(dirA,.61)
+    p2.copy(p1).addScaledVector(dirB,.649)
+    arm(p0,p1,p2,anchor)
+
+    // Leg: hip -> curved knee -> rounded toeless foot
+    body.localToWorld(p0.set(s*.194,.075,0))
+    body.localToWorld(anchor.set(0,.16,0))
+    p1.fromArray(channels,j+6)
+    p1.y+=bounce*.6
+    p2.fromArray(channels,j+9)
+    leg(p0,p1,p2,anchor)
   })
-  render(aura[slot%3],accent)
+
+  if(stageEl){
+    const pulse=accent*(.32+.68*(.5+.5*Math.cos(2*Math.PI*time)))
+    stageEl.style.setProperty('--pulse',pulse.toFixed(3))
+    stageEl.style.setProperty('--energy',(.22+level*.78).toFixed(3))
+  }
+  proj.set(body.position.x,body.position.y+.75,0).project(camera)
+  render(aura[slot%3],accent,dt,proj.x*.5+.5,proj.y*.5+.5)
 }
